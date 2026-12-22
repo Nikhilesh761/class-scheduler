@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 import pandas as pd
 import streamlit as st
 
-ROOMS = {"Room 101": 60, "Room 102": 60, "Room 204": 40, "Seminar hall": 150, "Computer lab": 45}
+DEFAULT_ROOMS = {"Room 101": 60, "Room 102": 60, "Room 204": 40, "Seminar hall": 150, "Computer lab": 45}
 SLOTS = ["09:00-10:00", "10:00-11:00", "11:00-12:00", "12:00-13:00", "14:00-15:00", "15:00-16:00"]
 TODAY = datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
 
@@ -22,6 +22,9 @@ def run(sql, args=()):
         with con:
             con.execute("CREATE TABLE IF NOT EXISTS bookings (day TEXT, room TEXT, slot TEXT, "
                         "programme TEXT, who TEXT, UNIQUE(day, room, slot))")
+            if not con.execute("SELECT 1 FROM sqlite_master WHERE name='rooms'").fetchone():
+                con.execute("CREATE TABLE rooms (name TEXT PRIMARY KEY, seats INTEGER)")
+                con.executemany("INSERT OR IGNORE INTO rooms VALUES (?,?)", DEFAULT_ROOMS.items())
             return con.execute(sql, args).fetchall()
     finally:
         con.close()
@@ -42,6 +45,7 @@ seats = c2.selectbox("Minimum seats", [0, 45, 60, 100])
 find = c3.text_input("Find a programme").strip().lower()
 
 data = load()
+ROOMS = dict(run("SELECT name, seats FROM rooms ORDER BY rowid"))
 today_rows = data[data["Date"] == str(day)]
 rooms = [r for r, n in ROOMS.items() if n >= seats]
 taken = {(x["Room"], x["Time"]): x["Programme"] for _, x in today_rows.iterrows()}
@@ -55,7 +59,7 @@ st.dataframe(grid, width="stretch")
 if st.button("Refresh"):
     st.rerun()
 
-book_tab, cancel_tab, all_tab = st.tabs(["Book", "Cancel", "All bookings"])
+book_tab, cancel_tab, all_tab, room_tab = st.tabs(["Book", "Cancel", "All bookings", "Rooms"])
 
 with book_tab:
     with st.form("book"):
@@ -68,6 +72,8 @@ with book_tab:
         if st.form_submit_button("Book slot"):
             if code != CODE:
                 st.error("Wrong access code.")
+            elif room is None:
+                st.error("No room matches. Lower the minimum seats.")
             elif not programme or not who:
                 st.error("Enter the programme and your name.")
             elif day < TODAY:
@@ -110,3 +116,34 @@ with all_tab:
     st.dataframe(shown, width="stretch", hide_index=True)
     safe = shown.replace(r"^([=+\-@])", r"'\1", regex=True)
     st.download_button("Download CSV", safe.to_csv(index=False), "bookings.csv", "text/csv")
+
+with room_tab:
+    with st.form("add_room"):
+        name = st.text_input("New room name", max_chars=40).strip()
+        size = st.number_input("Seats", min_value=1, max_value=1000, value=60)
+        code = st.text_input("Access code", type="password", key="add_code")
+        if st.form_submit_button("Add room"):
+            if code != CODE:
+                st.error("Wrong access code.")
+            elif not name:
+                st.error("Enter a room name.")
+            elif name.lower() in (r.lower() for r in ROOMS):
+                st.error("That room already exists.")
+            else:
+                run("INSERT INTO rooms VALUES (?,?)", (name, int(size)))
+                st.session_state.msg = f"Added {name}."
+                st.rerun()
+    with st.form("remove_room"):
+        old = st.selectbox("Room to remove", list(ROOMS))
+        code = st.text_input("Access code", type="password", key="remove_code")
+        if st.form_submit_button("Remove room"):
+            if code != CODE:
+                st.error("Wrong access code.")
+            elif len(ROOMS) == 1:
+                st.error("Keep at least one room.")
+            elif ((data["Room"] == old) & (data["Date"] >= str(TODAY))).any():
+                st.error("Cancel this room's upcoming bookings first.")
+            else:
+                run("DELETE FROM rooms WHERE name=?", (old,))
+                st.session_state.msg = f"Removed {old}."
+                st.rerun()
