@@ -28,7 +28,7 @@ def run(sql, args=()):
 
 
 def load():
-    rows = run("SELECT * FROM bookings ORDER BY day, slot, room")
+    rows = run("SELECT day, slot, room, programme, who FROM bookings ORDER BY day, slot, room")
     return pd.DataFrame(rows, columns=["Date", "Time", "Room", "Programme", "Booked by"])
 
 
