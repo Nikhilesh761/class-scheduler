@@ -35,33 +35,41 @@ def load():
     return pd.DataFrame(rows, columns=["Date", "Time", "Room", "Programme", "Booked by"])
 
 
-st.title("🏫 Classroom booking")
-if "msg" in st.session_state:
-    st.success(st.session_state.pop("msg"))
-
-c1, c2, c3 = st.columns(3)
-day = c1.date_input("Date", TODAY)
-seats = c2.selectbox("Minimum seats", [0, 45, 60, 100])
-find = c3.text_input("Find a programme").strip().lower()
-
 data = load()
 ROOMS = dict(run("SELECT name, seats FROM rooms ORDER BY rowid"))
+
+with st.sidebar:
+    day = st.date_input("Date", TODAY)
+    seats = st.selectbox("Minimum seats", [0, 45, 60, 100])
+    if st.button("Refresh"):
+        st.rerun()
+
 today_rows = data[data["Date"] == str(day)]
 rooms = [r for r, n in ROOMS.items() if n >= seats]
 taken = {(x["Room"], x["Time"]): x["Programme"] for _, x in today_rows.iterrows()}
 
-grid = pd.DataFrame(
-    [["🟨 " + taken[r, s] if (r, s) in taken else "Free" for r in rooms] for s in SLOTS],
-    index=SLOTS, columns=rooms)
-free = sum((r, s) not in taken for r in rooms for s in SLOTS)
-st.caption(f"{free} of {len(rooms) * len(SLOTS)} slots are free on {day:%d %b %Y}")
-st.dataframe(grid, width="stretch")
-if st.button("Refresh"):
-    st.rerun()
 
-book_tab, cancel_tab, all_tab, room_tab = st.tabs(["Book", "Cancel", "All bookings", "Rooms"])
+def availability_page():
+    st.title("Room availability")
+    if not rooms:
+        st.info("No room matches. Lower the minimum seats.")
+        return
+    free = sum((r, s) not in taken for r in rooms for s in SLOTS)
+    total = len(rooms) * len(SLOTS)
+    c1, c2, c3 = st.columns(3)
+    c1.metric("Free slots", free)
+    c2.metric("Booked slots", total - free)
+    c3.metric("Rooms shown", len(rooms))
+    st.caption(f"{day:%A, %d %b %Y}")
+    grid = pd.DataFrame(
+        [["🟨 " + taken[r, s] if (r, s) in taken else "Free" for r in rooms] for s in SLOTS],
+        index=SLOTS, columns=rooms)
+    st.dataframe(grid, width="stretch")
 
-with book_tab:
+
+def book_page():
+    st.title("Book a slot")
+    st.caption(f"Booking for {day:%A, %d %b %Y}. Change the date in the sidebar.")
     with st.form("book"):
         room = st.selectbox("Room", rooms)
         slot = st.selectbox("Time", SLOTS)
@@ -93,7 +101,10 @@ with book_tab:
                     st.rerun()
                 st.error("Already booked. Choose another slot.")
 
-with cancel_tab:
+
+def cancel_page():
+    st.title("Cancel a booking")
+    st.caption(f"Bookings on {day:%A, %d %b %Y}. Change the date in the sidebar.")
     if today_rows.empty:
         st.info("No bookings on this date.")
     else:
@@ -111,13 +122,20 @@ with cancel_tab:
                     st.session_state.msg = "Booking cancelled."
                     st.rerun()
 
-with all_tab:
+
+def all_bookings_page():
+    st.title("All bookings")
+    find = st.text_input("Find a programme").strip().lower()
     shown = data[data["Programme"].str.lower().str.contains(find, regex=False)]
     st.dataframe(shown, width="stretch", hide_index=True)
     safe = shown.replace(r"^([=+\-@])", r"'\1", regex=True)
     st.download_button("Download CSV", safe.to_csv(index=False), "bookings.csv", "text/csv")
 
-with room_tab:
+
+def rooms_page():
+    st.title("Manage rooms")
+    st.dataframe(pd.DataFrame(ROOMS.items(), columns=["Room", "Seats"]),
+                 width="stretch", hide_index=True)
     with st.form("add_room"):
         name = st.text_input("New room name", max_chars=40).strip()
         size = st.number_input("Seats", min_value=1, max_value=1000, value=60)
@@ -147,3 +165,15 @@ with room_tab:
                 run("DELETE FROM rooms WHERE name=?", (old,))
                 st.session_state.msg = f"Removed {old}."
                 st.rerun()
+
+
+page = st.navigation([
+    st.Page(availability_page, title="Availability", icon="📅", default=True),
+    st.Page(book_page, title="Book a slot", icon="➕"),
+    st.Page(cancel_page, title="Cancel a booking", icon="✖️"),
+    st.Page(all_bookings_page, title="All bookings", icon="📋"),
+    st.Page(rooms_page, title="Rooms", icon="🚪"),
+])
+if "msg" in st.session_state:
+    st.success(st.session_state.pop("msg"))
+page.run()
