@@ -1,6 +1,7 @@
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 
@@ -72,6 +73,52 @@ def dashboard_page():
         st.bar_chart(upcoming["Time"].value_counts().reindex(SLOTS, fill_value=0))
     st.subheader("Next bookings")
     st.dataframe(upcoming.head(8), width="stretch", hide_index=True)
+
+
+def utilisation_page():
+    st.title(":material/monitoring: Classroom utilisation")
+    monday = TODAY - timedelta(days=TODAY.weekday())
+    period = st.date_input("Period", (monday, monday + timedelta(days=27)))
+    if len(period) != 2:
+        st.info("Pick an end date.", icon=":material/date_range:")
+        return
+    days = [d for d in pd.date_range(*period) if d.weekday() < 6]
+    if not days:
+        st.info("Pick a period with at least one day from Monday to Saturday.")
+        return
+    used = data[data["Date"].isin([str(d.date()) for d in days]) & data["Room"].isin(ROOMS)]
+    capacity = len(days) * len(SLOTS)
+
+    table = pd.DataFrame({"Room": list(ROOMS), "Seats": list(ROOMS.values())})
+    table["Booked slots"] = table["Room"].map(used["Room"].value_counts()).fillna(0).astype(int)
+    table["Utilisation"] = table["Booked slots"] / capacity * 100
+    table = table.sort_values("Utilisation", ascending=False)
+
+    c1, c2, c3 = st.columns(3)
+    c1.metric(":material/percent: Overall", f"{len(used) / (capacity * len(ROOMS)):.1%}", border=True)
+    c2.metric(":material/trending_up: Most used", table.iloc[0]["Room"] if len(used) else "None", border=True)
+    c3.metric(":material/trending_down: Least used", table.iloc[-1]["Room"] if len(used) else "None", border=True)
+
+    st.subheader("By room")
+    st.dataframe(table, width="stretch", hide_index=True, column_config={
+        "Utilisation": st.column_config.ProgressColumn(format="%.1f%%", min_value=0, max_value=100)})
+    st.download_button("Download report", table.to_csv(index=False), "utilisation.csv", "text/csv",
+                       icon=":material/download:")
+
+    st.subheader("By weekday and time")
+    names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    counts = pd.Series([names[d.weekday()] for d in days]).value_counts()
+    booked = used.assign(Day=pd.to_datetime(used["Date"]).dt.weekday.map(dict(enumerate(names))))
+    heat = pd.DataFrame([
+        {"Day": n, "Time": t,
+         "Utilisation": ((booked["Day"] == n) & (booked["Time"] == t)).sum() / (counts[n] * len(ROOMS))}
+        for n in names if n in counts for t in SLOTS])
+    st.altair_chart(alt.Chart(heat).mark_rect().encode(
+        x=alt.X("Time:O", sort=SLOTS), y=alt.Y("Day:O", sort=names),
+        color=alt.Color("Utilisation:Q", scale=alt.Scale(domain=[0, 1], scheme="blues"),
+                        legend=alt.Legend(format="%")),
+        tooltip=["Day", "Time", alt.Tooltip("Utilisation:Q", format=".0%")]), width="stretch")
+    st.caption("Counts Monday to Saturday, including holidays, for the rooms that exist now.")
 
 
 def availability_page():
@@ -198,6 +245,7 @@ def nav(fn, title, icon, **kw):
 
 page = st.navigation({
     "Overview": [nav(dashboard_page, "Dashboard", "dashboard", default=True),
+                 nav(utilisation_page, "Utilisation", "monitoring"),
                  nav(availability_page, "Availability", "calendar_month")],
     "Bookings": [nav(book_page, "Book a slot", "add_circle"),
                  nav(cancel_page, "Cancel a booking", "event_busy"),
